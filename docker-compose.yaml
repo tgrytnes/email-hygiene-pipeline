@@ -1,0 +1,19 @@
+services:
+  email-hygiene:
+    build:
+      context: ./cleaner
+    container_name: email-hygiene
+    environment:
+      - OLLAMA_URL=http://host.docker.internal:11434
+      - EMBED_MODEL=nomic-embed-text
+      - LLAMA_MODEL=llama3.2
+      - INPUT_DIR=/data/input
+      - OUTPUT_DIR=/data/output
+      - LANCEDB_DIR=/data/lancedb
+    volumes:
+      - /mnt/sda1/digital_vault/raw_email_archive:/data/input
+      - /mnt/sda1/digital_vault/03_archive/emails/archive:/data/output
+      - /mnt/sda1/digital_vault/.email-hygiene-lancedb:/data/lancedb
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["python", "main.py", "all"]
