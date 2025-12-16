@@ -87,7 +87,9 @@ def parse_eml(path: Path) -> EmailDoc:
 
 def parse_mbox(path: Path) -> List[EmailDoc]:
     docs: List[EmailDoc] = []
-    for msg in mailbox.mbox(path):
+    mbox_obj = mailbox.mbox(path)
+    total_msgs = len(mbox_obj)
+    for msg in tqdm(mbox_obj, total=total_msgs, desc=f"MBox {path.name}", unit="msg", leave=False):
         subject = msg.get("subject", "") or ""
         body = ""
         html_alt = ""
@@ -181,8 +183,10 @@ def ingest() -> None:
     existing_df = table.to_pandas()
     existing_ids = set(existing_df["id"].tolist()) if not existing_df.empty else set()
     new_records = []
+    total_added = 0
 
     def maybe_add(doc: EmailDoc):
+        nonlocal total_added, new_records
         if not doc.body or len(doc.body) < MIN_BODY_LEN:
             return
         if doc.id in existing_ids:
@@ -204,9 +208,11 @@ def ingest() -> None:
                 "status": "",
             }
         )
+        total_added += 1
 
-    files = list(INPUT_DIR.rglob("*"))
-    for path in tqdm(files, desc="Ingesting", unit="file"):
+    files = [p for p in INPUT_DIR.rglob("*") if p.is_file() and not p.name.startswith(".")]
+    print(f"[INGEST] Starting ingest over {len(files)} files")
+    for path in tqdm(files, desc="Files", unit="file"):
         if not path.is_file():
             continue
         suffix = path.suffix.lower()
@@ -218,7 +224,7 @@ def ingest() -> None:
                 maybe_add(doc)
     if new_records:
         table.add(new_records)
-    print(f"Ingestion complete. New records: {len(new_records)}")
+    print(f"[INGEST] Done. New records written: {len(new_records)} (eligible added: {total_added})")
 
 
 def cluster() -> None:
@@ -234,7 +240,7 @@ def cluster() -> None:
     df["cluster_id"] = labels
     for _, row in df[["id", "cluster_id"]].iterrows():
         table.update(where=f"id = '{row['id']}'", values={"cluster_id": int(row["cluster_id"])})
-    print(f"Clustered {len(df)} emails into {n_clusters} clusters.")
+    print(f"[CLUSTER] Clustered {len(df)} emails into {n_clusters} clusters.")
 
 
 def label_keywords(kill_words: Sequence[str] = ("unsubscribe", "alert", "notification", "newsletter", "promo")) -> None:
@@ -262,7 +268,7 @@ def label_keywords(kill_words: Sequence[str] = ("unsubscribe", "alert", "notific
         keywords = feature_names[top_idxs].tolist()
         status = "DELETE" if any(kw.lower() in kill_words for kw in keywords) else "REVIEW"
         table.update(where=f"cluster_id = {int(cid)}", values={"keywords": keywords, "status": status})
-    print("Keyword labeling complete.")
+    print(f"[LABEL] Keyword labeling complete for {len(grouped)} clusters.")
 
 
 def llm_judge() -> None:
@@ -276,10 +282,18 @@ def llm_judge() -> None:
         prompt_lines = []
         for _, row in sample.iterrows():
             prompt_lines.append(f"Subject: {row['subject']}\nBody: {row['body'][:600]}")
+        keywords = group["keywords"].iloc[0] if len(group) and isinstance(group["keywords"].iloc[0], list) else []
         prompt = (
-            "You are checking if any emails describe receipts or invoices. "
-            "If any sample looks like a receipt or invoice, answer KEEP. Otherwise answer DELETE.\n\n"
-            + "\n---\n".join(prompt_lines)
+            "You are validating cluster labels and deciding action for a cluster of emails.\n"
+            "Cluster keywords: "
+            f"{', '.join(keywords) if keywords else '(none)'}\n"
+            "Actions:\n"
+            "- KEEP: important (receipts/invoices/contracts/account/security/legal/customer conversations, personal correspondence, work/project-related, anything clearly valuable)\n"
+            "- DELETE: bulk newsletters, notifications, promo/ads, spam, alerts with no personal value\n"
+            "- REVIEW: unsure/ambiguous; request human confirmation\n"
+            "Check that the samples match the keywords; if keywords look wrong, lean to REVIEW.\n"
+            "Return a single word: KEEP, DELETE, or REVIEW.\n\n"
+            "Samples:\n" + "\n---\n".join(prompt_lines)
         )
         try:
             resp = requests.post(
@@ -293,11 +307,15 @@ def llm_judge() -> None:
             )
             resp.raise_for_status()
             content = resp.json().get("message", {}).get("content", "").lower()
+            decision = "REVIEW"
             if "keep" in content:
-                table.update(where=f"cluster_id = {int(cid)}", values={"status": "KEEP"})
+                decision = "KEEP"
+            elif "delete" in content:
+                decision = "DELETE"
+            table.update(where=f"cluster_id = {int(cid)}", values={"status": decision})
         except Exception as exc:  # noqa: BLE001
             print(f"LLM judge failed for cluster {cid}: {exc}")
-    print("LLM judging complete.")
+    print("[JUDGE] LLM judging complete.")
 
 
 def write_report(report_path: Path) -> None:
@@ -323,7 +341,7 @@ def write_report(report_path: Path) -> None:
         writer = csv.DictWriter(f, fieldnames=["cluster_id", "keywords", "status", "count"])
         writer.writeheader()
         writer.writerows(rows)
-    print(f"Wrote review report to {report_path}")
+    print(f"[REPORT] Wrote review report to {report_path} with {len(rows)} clusters.")
 
 
 def safe_filename(text: str) -> str:
@@ -358,10 +376,11 @@ def export_from_report(report_path: Path) -> None:
         with out_path.open("w", encoding="utf-8") as f:
             f.write(row.get("body", ""))
         exported += 1
-    print(f"Exported {exported} emails to {OUTPUT_DIR}")
+    print(f"[EXPORT] Exported {exported} emails to {OUTPUT_DIR}")
 
 
 def run_all() -> None:
+    print("[RUN] Starting full pipeline: ingest -> cluster -> label -> judge -> report -> export")
     ingest()
     cluster()
     label_keywords()
@@ -369,6 +388,7 @@ def run_all() -> None:
     report_path = Path("/data/review_report.csv")
     write_report(report_path)
     export_from_report(report_path)
+    print("[RUN] Pipeline complete.")
 
 
 def parse_args():

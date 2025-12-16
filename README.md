@@ -32,14 +32,14 @@ docker compose logs -f --tail 50
 3) **Store**: vectors + metadata in LanceDB on disk.  
 4) **Cluster**: K-Means (~1 cluster per 200 emails).  
 5) **Label**: TF-IDF top 5 keywords per cluster; kill-words → `DELETE`.  
-6) **Judge**: samples 3 per cluster; `llama3.2` overrides to `KEEP` if receipts/invoices are detected.  
+6) **Judge**: samples 3 per cluster; LLM checks if samples + keywords look valuable vs spam. Returns `KEEP`, `DELETE`, or `REVIEW` (uncertain).  
 7) **Report**: writes `/data/review_report.csv` for manual tweaks.  
 8) **Export**: only `KEEP` rows become `.txt` files in `/data/output` with safe filenames.
 
 ## Env overrides (docker-compose)
 - `OLLAMA_URL` (default `http://host.docker.internal:11434`)
 - `EMBED_MODEL` (default `nomic-embed-text`)
-- `LLAMA_MODEL` (default `llama3.2`)
+- `LLAMA_MODEL` (default `qwen3:1.7b` or whichever you have pulled)
 - `INPUT_DIR`, `OUTPUT_DIR`, `LANCEDB_DIR`
 - `EMBED_MAX_CHARS` (default 8000), `EMBED_RETRIES` (default 3)
 
