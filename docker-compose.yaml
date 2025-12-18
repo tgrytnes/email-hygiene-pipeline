@@ -6,7 +6,7 @@ services:
     environment:
       - OLLAMA_URL=http://host.docker.internal:11434
       - EMBED_MODEL=nomic-embed-text
-      - LLAMA_MODEL=qwen3:1.7b
+      - LLAMA_MODEL=gemma3:1b
       - INPUT_DIR=/data/input
       - OUTPUT_DIR=/data/output
       - LANCEDB_DIR=/data/lancedb
